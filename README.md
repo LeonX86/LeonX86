@@ -44,5 +44,5 @@ Here are some ideas to get you started:
 -->
 
 <!-- snake-update:start -->
-<p align="center"><sub>🐍 贪吃蛇每周随机更新两次 · 最近更新：2026-12-14 23:35 (UTC+8)</sub></p>
+<p align="center"><sub>最近更新：2026-12-14 23:35 (UTC+8)</sub></p>
 <!-- snake-update:end -->

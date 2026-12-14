@@ -113,7 +113,7 @@ jobs:
           stamp = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M")
           block = (
               f"{start}\n"
-              f'<p align="center"><sub>🐍 贪吃蛇每周随机更新两次 · 最近更新：{stamp} (UTC+8)</sub></p>\n'
+              f'<p align="center"><sub>最近更新：{stamp} (UTC+8)</sub></p>\n'
               f"{end}\n"
           )
           path.write_text(text.rstrip() + "\n\n" + block, encoding="utf-8")
