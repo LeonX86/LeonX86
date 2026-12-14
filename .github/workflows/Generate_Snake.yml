@@ -1,16 +1,37 @@
 # GitHub Action for generating a contribution graph with a snake eating your contributions.
-# Output goes to the orphan branch `profile-snake-contrib` (auto-created), so `main`
-# stays clean: no daily bot commits, fixed image URLs that never change.
+#
+# Schedule: one cheap check per day at 21:17 UTC (05:17 Beijing). On two random days of
+# each ISO week the check actually does work; the pick is deterministic per week, so every
+# run within the same week agrees on the same two days. A catch-up rule makes sure the
+# week always ends with exactly two runs (e.g. Saturday + Sunday if nothing ran yet).
+#
+# Every real run does three things:
+#   1. Rewrites the "last updated" line at the bottom of README.md and pushes it to `main`.
+#      The commit is authored as LeonX86 (noreply address), so it shows up as a normal
+#      commit on the contribution graph - that is where the green squares come from.
+#   2. Regenerates the snake SVGs and force-pushes them to the orphan branch
+#      `profile-snake-contrib` (single commit, so the branch never grows history).
+#   3. Ships a tiny state.json on that branch so the next run knows how many runs have
+#      already happened this week.
+#
+# Note: commits pushed by the built-in GITHUB_TOKEN are authored by github-actions[bot],
+# which does NOT count towards the contribution graph. That is why step 1 sets the
+# author explicitly. If you prefer the timestamp commit to stay a pure bot commit,
+# drop the GIT_AUTHOR_* / GIT_COMMITTER_* env block below (you will lose the green dots).
 
 name: Generate Snake
 
 on:
   schedule:
-    - cron: "0 0 * * 1" # every Monday 00:00 UTC (contribution data itself refreshes at most once a day; weekly is plenty)
+    - cron: "17 21 * * *" # daily check, off the hour to dodge GitHub's scheduler peak
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: generate-snake
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -20,7 +41,93 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Decide whether to run today
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          git fetch --depth=1 origin profile-snake-contrib || true
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import random
+          import subprocess
+
+          now = datetime.datetime.now(datetime.timezone.utc)
+          year, week_no, _ = now.isocalendar()
+          week = f"{year}-{week_no:02d}"
+          today = now.isoweekday()  # 1 = Monday ... 7 = Sunday
+
+          try:
+              state = json.loads(subprocess.run(
+                  ["git", "show", "origin/profile-snake-contrib:state.json"],
+                  capture_output=True, text=True, check=True,
+              ).stdout)
+          except Exception:
+              state = {}
+
+          runs = int(state.get("runs", 0)) if state.get("week") == week else 0
+
+          # two random weekdays for this ISO week, stable across the whole week
+          picks = sorted(random.Random(week).sample(range(1, 8), 2))
+
+          # not enough days left to fit the remaining runs -> run today, no matter what
+          catch_up = (2 - runs) >= (8 - today)
+          run = os.environ.get("EVENT_NAME") == "workflow_dispatch" or (
+              runs < 2 and (today in picks or catch_up)
+          )
+
+          print(f"week={week} today={today} picks={picks} runs={runs} catch_up={catch_up} run={run}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"run={'true' if run else 'false'}\n")
+              out.write(f"week={week}\n")
+              out.write(f"runs={runs}\n")
+          PY
+
+      - name: Random delay so the update time looks organic
+        if: steps.gate.outputs.run == 'true'
+        run: sleep $((RANDOM % 300))
+
+      - name: Stamp README with the update time
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GIT_AUTHOR_NAME: LeonX86
+          GIT_AUTHOR_EMAIL: 49100008+LeonX86@users.noreply.github.com
+          GIT_COMMITTER_NAME: LeonX86
+          GIT_COMMITTER_EMAIL: 49100008+LeonX86@users.noreply.github.com
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import pathlib
+
+          path = pathlib.Path("README.md")
+          text = path.read_text(encoding="utf-8")
+
+          start = "<!-- snake-update:start -->"
+          end = "<!-- snake-update:end -->"
+          if start in text:
+              text = text[: text.index(start)].rstrip() + "\n"
+
+          tz = datetime.timezone(datetime.timedelta(hours=8))
+          stamp = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+          block = (
+              f"{start}\n"
+              f'<p align="center"><sub>🐍 贪吃蛇每周随机更新两次 · 最近更新：{stamp} (UTC+8)</sub></p>\n'
+              f"{end}\n"
+          )
+          path.write_text(text.rstrip() + "\n\n" + block, encoding="utf-8")
+          PY
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "README unchanged, nothing to commit"
+          else
+            git commit -m "chore: refresh snake timestamp"
+            git push origin HEAD:main || { git pull --rebase origin main && git push origin HEAD:main; }
+          fi
+
       - name: Generate Snake (svg only, faster)
+        if: steps.gate.outputs.run == 'true'
         uses: Platane/snk/svg-only@v3
         with:
           github_user_name: ${{ github.repository_owner }}
@@ -28,12 +135,35 @@ jobs:
             dist/github-contribution-grid-snake.svg
             dist/github-contribution-grid-snake-dark.svg?palette=github-dark
 
+      - name: Write state for the next run
+        if: steps.gate.outputs.run == 'true'
+        env:
+          WEEK: ${{ steps.gate.outputs.week }}
+          PREV_RUNS: ${{ steps.gate.outputs.runs }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+
+          pathlib.Path("dist").mkdir(parents=True, exist_ok=True)
+          state = {
+              "week": os.environ["WEEK"],
+              "runs": int(os.environ["PREV_RUNS"]) + 1,
+              "last": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+          }
+          with open("dist/state.json", "w", encoding="utf-8") as fh:
+              json.dump(state, fh, indent=2)
+          PY
+
       - name: Deploy snake files to orphan branch
+        if: steps.gate.outputs.run == 'true'
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: profile-snake-contrib
           folder: dist
           clean: true
-          single-commit: true   # force-replace the branch with one commit per run, so it never accumulates history
+          single-commit: true # force-replace the branch with one commit per run, so it never accumulates history
           target-folder: .
           commit-message: 'Update contribution snake'

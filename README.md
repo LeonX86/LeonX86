@@ -42,3 +42,7 @@ Here are some ideas to get you started:
 - 😄 Pronouns: ...
 - ⚡ Fun fact: ...
 -->
+
+<!-- snake-update:start -->
+<p align="center"><sub>🐍 贪吃蛇每周随机更新两次 · 最近更新：2026-12-14 23:32 (UTC+8)</sub></p>
+<!-- snake-update:end -->
